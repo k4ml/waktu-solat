@@ -10,7 +10,8 @@ from workers import Response, WorkerEntrypoint
 from prayer import calc_times, fmt_min, diff_str, to_hijri, MYT
 from template import render as render_template
 from template import OG_IMAGE_PATH, OG_IMAGE_ALT, OG_IMAGE_WIDTH, OG_IMAGE_HEIGHT
-from zones import ZONES, get_zone_by_code, get_all_zones_flat
+from zones import ZONES, get_zone_by_code, get_all_zones_flat, zone_primary, slugify as _slugify
+from towns import get_town, towns_for_zone, TOWNS_BY_ZONE, TOWN_BY_SLUG
 from content import all_articles, all_panduan
 from kiblat import render_kiblat
 from pages import (
@@ -54,40 +55,6 @@ PRAYER_ICONS = {
     "maghrib": "🌇",
     "isyak": "🌃",
 }
-
-def _slugify(text: str) -> str:
-    text = text.lower().strip()
-    for ch in " ,./&":
-        text = text.replace(ch, "-")
-    # collapse
-    while "--" in text:
-        text = text.replace("--", "-")
-    return text.strip("-")
-
-
-# A few zone names read badly as a place name ("Seluruh Negeri Melaka",
-# "Zon Khas (Kawasan Khas)"), so their title, H1, URL slug and /zon/ link use an
-# explicit name instead of the derived one.
-PRIMARY_CITY_OVERRIDES = {
-    "MLK01": "Melaka",
-    "SBH04": "Tawau",
-    "SWK09": "Kawasan Khas Sarawak",
-}
-
-
-def zone_primary(zone_code: str, zone_name: str) -> str:
-    """Place name used in the title, H1, slug and /zon/ link text for a zone.
-
-    The first district of the zone name is what people search for ("waktu solat
-    johor bahru"); the remaining districts stay in the description and the
-    page body.
-    """
-    override = PRIMARY_CITY_OVERRIDES.get(zone_code)
-    if override:
-        return override
-    location = zone_name.split(" - ", 1)[1] if " - " in zone_name else zone_name
-    return location.split(",")[0].split("&")[0].strip()
-
 
 # Map SEO-friendly slugs to JAKIM zone codes (e.g. /zon/johor-bahru/).
 # The reverse map gives each zone's canonical slug; zones without one are
@@ -234,7 +201,29 @@ class Default(WorkerEntrypoint):
             target = f"zon/{slug}" if slug else f"zon/{code}"
             return Response("", status=301, headers={"Location": f"{base_url}/{target}/"})
         if path.startswith("/zon/"):
-            segment = path.strip("/").split("/")[-1]
+            parts = path.strip("/").split("/")
+            # Town page: /zon/<zone-slug>/<town-slug>/ (towns.py)
+            if len(parts) == 3:
+                zone_seg, town_slug = parts[1], parts[2]
+                code = (
+                    zone_seg.upper()
+                    if _is_zone_code(zone_seg)
+                    else SLUG_TO_ZONE.get(zone_seg)
+                )
+                if code is None or get_zone_by_code(code) is None:
+                    return Response("Not Found", status=404)
+                town = get_town(code, town_slug)
+                if town is None:
+                    return Response("Not Found", status=404)
+                slug = ZONE_TO_SLUG.get(code)
+                base = f"/zon/{slug}" if slug else f"/zon/{code}"
+                canonical = f"{site_origin}{base}/{town['slug']}/"
+                return self.render_zone_page(
+                    code, site_origin, canonical=canonical, town=town
+                )
+            if len(parts) > 3:
+                return Response("Not Found", status=404)
+            segment = parts[1]
             if segment in LEGACY_ZONE_SLUGS:
                 return Response(
                     "",
@@ -247,6 +236,17 @@ class Default(WorkerEntrypoint):
                 return self.render_state_page(SLUG_TO_STATE[segment], site_origin)
             code = segment.upper() if _is_zone_code(segment) else SLUG_TO_ZONE.get(segment)
             if code is None or get_zone_by_code(code) is None:
+                # A bare town slug: send it to the town page under its zone.
+                town = TOWN_BY_SLUG.get(segment)
+                if town is not None:
+                    zone_slug = ZONE_TO_SLUG.get(town["zone"], town["zone"])
+                    return Response(
+                        "",
+                        status=301,
+                        headers={
+                            "Location": f"{base_url}/zon/{zone_slug}/{town['slug']}/"
+                        },
+                    )
                 return Response("Not Found", status=404)
             # Canonical: the slug URL when the zone has one, else the code URL.
             slug = ZONE_TO_SLUG.get(code)
@@ -364,6 +364,7 @@ class Default(WorkerEntrypoint):
         site_origin: str = "",
         canonical: str = None,
         is_index: bool = False,
+        town: dict | None = None,
     ):
         """Render the full SSR page for a zone, matching the original PWA."""
         found = get_zone_by_code(zone_code)
@@ -469,21 +470,34 @@ class Default(WorkerEntrypoint):
         # SEO
         location = zone_name.split(" - ", 1)[1] if " - " in zone_name else zone_name
         primary = zone_primary(data["zone"], zone_name)
+        # Town pages (/zon/<zone>/<town>/) name the town in the title, H1 and
+        # description; the times stay the zone's, because JAKIM computes per
+        # zone. The zone page itself keeps the primary place name.
+        place = town["name"] if town else primary
         if is_index:
             # The root page is the app itself, not one zone.
             title = "Waktu Solat Malaysia"
             heading = "Waktu Solat Malaysia"
             table_title = "Waktu Solat Hari Ini"
         else:
-            title = f"Waktu Solat {primary} Hari Ini - Jadual {now.year}"
-            heading = f"Waktu Solat {primary}"
-            table_title = f"Jadual Waktu Solat {primary} Hari Ini"
-        description = (
-            f"Waktu solat hari ini di {location}, {state}. "
-            f"Subuh {west_times['fajr']}, Zohor {west_times['dhuhr']}, "
-            f"Asar {west_times['asr']}, Maghrib {west_times['maghrib']}, "
-            f"Isyak {west_times['isyak']}."
-        )
+            title = f"Waktu Solat {place} Hari Ini - Jadual {now.year}"
+            heading = f"Waktu Solat {place}"
+            table_title = f"Jadual Waktu Solat {place} Hari Ini"
+        if town:
+            description = (
+                f"Waktu solat hari ini di {place}, {state} "
+                f"(zon {data['zone']} - {location}). "
+                f"Subuh {west_times['fajr']}, Zohor {west_times['dhuhr']}, "
+                f"Asar {west_times['asr']}, Maghrib {west_times['maghrib']}, "
+                f"Isyak {west_times['isyak']}."
+            )
+        else:
+            description = (
+                f"Waktu solat hari ini di {location}, {state}. "
+                f"Subuh {west_times['fajr']}, Zohor {west_times['dhuhr']}, "
+                f"Asar {west_times['asr']}, Maghrib {west_times['maghrib']}, "
+                f"Isyak {west_times['isyak']}."
+            )
         # The root page describes the app rather than a single zone; zone pages
         # keep the specific, prayer-time description.
         meta_description = SITE_DESCRIPTION if is_index else description
@@ -504,6 +518,12 @@ class Default(WorkerEntrypoint):
             trail = [("Utama", "/"), ("Zon", "/zon/")]
             if state in STATE_TO_SLUG:
                 trail.append((state, f"/zon/{STATE_TO_SLUG[state]}/"))
+            if town:
+                # Town pages sit under their zone page: Utama > Zon > (Negeri)
+                # > Zon <primary> > Bandar.
+                trail.append(
+                    (primary, f"/zon/{ZONE_TO_SLUG.get(zone_code, zone_code)}/")
+                )
             links = "".join(
                 f'<a href="{href}">{escape(name)}</a>'
                 '<span class="sep">&rsaquo;</span>'
@@ -512,7 +532,7 @@ class Default(WorkerEntrypoint):
             breadcrumbs = (
                 '    <nav class="breadcrumbs" aria-label="Jejak navigasi">'
                 f"{links}"
-                f'<span aria-current="page">{escape(primary)}</span>'
+                f'<span aria-current="page">{escape(place)}</span>'
                 "</nav>\n"
             )
             crumbs = [
@@ -528,7 +548,9 @@ class Default(WorkerEntrypoint):
             "datePublished": now.strftime("%Y-%m-%d"),
             "mainEntity": {
                 "@type": "ItemList",
-                "name": f"Waktu Solat {location}",
+                "name": (
+                    f"Waktu Solat {place}" if town else f"Waktu Solat {location}"
+                ),
                 "itemListElement": [
                     {
                         "@type": "ListItem",
@@ -564,7 +586,13 @@ class Default(WorkerEntrypoint):
             h1=escape(heading),
             breadcrumbs=breadcrumbs,
             table_title=escape(table_title),
-            page_notes="" if is_index else self.zone_notes(location, west_times),
+            page_notes=(
+                ""
+                if is_index
+                else self.zone_notes(
+                    location, west_times, zone_code=data["zone"], town=town
+                )
+            ),
             description=escape(meta_description, quote=True),
             canonical=canonical,
             og_image=f"{site_origin}{OG_IMAGE_PATH}",
@@ -688,16 +716,45 @@ class Default(WorkerEntrypoint):
         )
         return self.serve_content_page(html)
 
-    def zone_notes(self, location: str, times: dict) -> str:
-        """Prose under the prayer table.
+    def zone_notes(
+        self,
+        location: str,
+        times: dict,
+        zone_code: str | None = None,
+        town: dict | None = None,
+    ) -> str:
+        """Prose under the prayer table, plus links to the zone's town pages.
 
         Restates the times in words (the table alone gives a crawler very little
         text) and names the alternate spellings people type instead of the
-        JAKIM ones: zuhur, ashar, isya, suboh.
+        JAKIM ones: zuhur, ashar, isya, suboh. A town page (``town``) leads with
+        the town name; every page of a zone links to its other places, which is
+        the crawl path from the zone page to its town pages.
         """
+        code = town["zone"] if town else (zone_code or "")
+        if town:
+            lead = (
+                f"<b>Waktu solat {escape(town['name'])} hari ini</b> "
+                f"(zon {escape(code)} · {escape(location)}): "
+            )
+        else:
+            lead = f"<b>Waktu solat {escape(location)} hari ini:</b> "
+
+        towns = [t for t in towns_for_zone(code) if not town or t["slug"] != town["slug"]]
+        links = ""
+        if towns:
+            prefix = f"/zon/{ZONE_TO_SLUG.get(code, code)}/"
+            items = " · ".join(
+                f'<a href="{prefix}{t["slug"]}/">{escape(t["name"])}</a>' for t in towns
+            )
+            links = (
+                "<br>Bandar dan daerah lain dalam zon ini: "
+                f"{items}."
+            )
+
         return (
             '<div class="sol-notes">'
-            f"<b>Waktu solat {escape(location)} hari ini:</b> "
+            f"{lead}"
             f"Imsak {times['imsak']}, Subuh {times['fajr']}, "
             f"Syuruk {times['syuruk']}, Zohor {times['dhuhr']}, "
             f"Asar {times['asr']}, Maghrib {times['maghrib']}, "
@@ -707,6 +764,7 @@ class Default(WorkerEntrypoint):
             "<b>suboh</b> bagi Subuh. "
             'Lihat <a href="/panduan/">kaedah pengiraan</a> untuk cara waktu '
             "ini dikira."
+            f"{links}"
             "</div>"
         )
 
@@ -938,6 +996,11 @@ self.addEventListener('fetch', event => {
             code = zone["zone"]
             if code not in ZONE_TO_SLUG:
                 urls.append((f"{site_origin}/zon/{code}/", None))
+        # Town pages, one level under their zone page.
+        for code in sorted(TOWNS_BY_ZONE):
+            slug = ZONE_TO_SLUG.get(code, code)
+            for town in TOWNS_BY_ZONE[code]:
+                urls.append((f"{site_origin}/zon/{slug}/{town['slug']}/", None))
         urls.append((f"{site_origin}/artikel/", None))
         for article in all_articles():
             urls.append(

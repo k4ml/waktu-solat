@@ -361,3 +361,37 @@ def get_all_zones_flat() -> list:
                 "zone": data["zone"],
             })
     return result
+
+
+def slugify(text: str) -> str:
+    """URL slug: lowercase, spaces and punctuation collapsed to '-'."""
+    text = text.lower().strip()
+    for ch in " ,./&":
+        text = text.replace(ch, "-")
+    while "--" in text:
+        text = text.replace("--", "-")
+    return text.strip("-")
+
+
+# A few zone names read badly as a place name ("Seluruh Negeri Melaka",
+# "Zon Khas (Kawasan Khas)"), so their title, H1, URL slug and /zon/ link use an
+# explicit name instead of the derived one.
+PRIMARY_CITY_OVERRIDES = {
+    "MLK01": "Melaka",
+    "SBH04": "Tawau",
+    "SWK09": "Kawasan Khas Sarawak",
+}
+
+
+def zone_primary(zone_code: str, zone_name: str) -> str:
+    """Place name used in the title, H1, slug and /zon/ link text for a zone.
+
+    The first district of the zone name is what people search for ("waktu solat
+    johor bahru"); the remaining districts stay in the description, the page
+    body and (as their own pages) in towns.py.
+    """
+    override = PRIMARY_CITY_OVERRIDES.get(zone_code)
+    if override:
+        return override
+    location = zone_name.split(" - ", 1)[1] if " - " in zone_name else zone_name
+    return location.split(",")[0].split("&")[0].strip()

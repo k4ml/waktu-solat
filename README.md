@@ -36,6 +36,8 @@ while maintaining offline PWA support via service worker.
 | `/` | Default zone (JHR02 - Johor) |
 | `/zon/<slug>/` | Zone page by place slug, e.g. `/zon/johor-bahru/` (canonical) |
 | `/zon/<CODE>/` | Zone page by JAKIM code, e.g. `/zon/JHR02/` |
+| `/zon/<zone-slug>/<town-slug>/` | Town page inside a zone, e.g. `/zon/kota-bharu/tumpat/` |
+| `/zon/<town-slug>/` | 301 to the town page under its zone, e.g. `/zon/tumpat/` |
 | `/?zone=JHR02` | Query param alternative |
 | `/api/zon/<CODE>/` | JSON API for zone, e.g. `/api/zon/JHR02/` |
 | `/artikel/` | Article index |
@@ -61,6 +63,7 @@ while maintaining offline PWA support via service worker.
 - **Twitter Card** meta tags
 - **JSON-LD structured data** for rich snippets
 - **Per-zone URLs** for indexing (59 zones = 59 indexable pages)
+- **Town pages** at `/zon/<zone-slug>/<town-slug>/` for the other districts and towns a zone name lists, plus well-known towns the zone name omits (generated in `src/towns.py`; see `PLACE_ALIASES`). JAKIM computes times per zone, so a town page shows its zone's times with the town in the title, H1, description and breadcrumbs. Zone pages link to all their towns, which is the crawl path.
 - **Articles** at `/artikel/<slug>/` with `BlogPosting` structured data
 - **Guide pages** at `/panduan/<slug>/` (penafian, zon, ihtiyati, kaedah pengiraan, isu teknikal, tarikh Hijri, dev tools)
 - **`sitemap.xml`** listing every indexable URL, referenced from `robots.txt`
